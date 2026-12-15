@@ -327,7 +327,7 @@ final class MemLaneCoordinator {
         let pct = Int(snap.memory.usedPercent.rounded())
         let qCount = scheduler.brokerQueued.count + scheduler.osSuspended.count
         if qCount > 0 {
-            return "\(pct)% · Q\(qCount)"
+            return "\(pct)%|\(qCount)"
         }
         return "\(pct)%"
     }

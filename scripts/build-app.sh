@@ -43,6 +43,17 @@ cp "$APP_BIN" "$MACOS_DIR/MemLaneApp"
 cp "$CLI_BIN" "$MACOS_DIR/memlane"
 chmod +x "$MACOS_DIR/MemLaneApp" "$MACOS_DIR/memlane"
 
+BRAND_DIR="$ROOT_DIR/assets/brand/final"
+if [[ -f "$BRAND_DIR/AppIcon.icns" ]]; then
+  cp "$BRAND_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+if [[ -f "$BRAND_DIR/TrayIconTemplate.png" ]]; then
+  cp "$BRAND_DIR/TrayIconTemplate.png" "$RESOURCES_DIR/TrayIconTemplate.png"
+fi
+if [[ -f "$BRAND_DIR/TrayIconTemplate@2x.png" ]]; then
+  cp "$BRAND_DIR/TrayIconTemplate@2x.png" "$RESOURCES_DIR/TrayIconTemplate@2x.png"
+fi
+
 cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,6 +63,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <string>zh_CN</string>
   <key>CFBundleExecutable</key>
   <string>MemLaneApp</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.kasparchen.memlane</string>
   <key>CFBundleInfoDictionaryVersion</key>

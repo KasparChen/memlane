@@ -7,6 +7,24 @@ enum PopoverTab: String, CaseIterable {
     case queues = "排队与休眠"
 }
 
+enum BrandAssets {
+    static func trayTemplateImage() -> NSImage? {
+        if let url = Bundle.main.url(forResource: "TrayIconTemplate@2x", withExtension: "png"),
+           let img = NSImage(contentsOf: url) {
+            img.size = NSSize(width: 17, height: 17)
+            img.isTemplate = true
+            return img
+        }
+        if let url = Bundle.main.url(forResource: "TrayIconTemplate", withExtension: "png"),
+           let img = NSImage(contentsOf: url) {
+            img.size = NSSize(width: 17, height: 17)
+            img.isTemplate = true
+            return img
+        }
+        return nil
+    }
+}
+
 struct MemLanePopoverView: View {
     @Bindable var coordinator: MemLaneCoordinator
     @State private var selectedTab: PopoverTab = .processes
@@ -16,8 +34,14 @@ struct MemLanePopoverView: View {
             // 顶部品牌与快捷工具栏
             HStack {
                 HStack(spacing: 6) {
-                    Image(systemName: coordinator.menuBarIconName)
-                        .foregroundStyle(coordinator.scheduler.redlineActive ? .red : .accentColor)
+                    if let trayImg = BrandAssets.trayTemplateImage(), !coordinator.scheduler.redlineActive {
+                        Image(nsImage: trayImg)
+                            .renderingMode(.template)
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Image(systemName: coordinator.menuBarIconName)
+                            .foregroundStyle(coordinator.scheduler.redlineActive ? .red : .accentColor)
+                    }
                     Text("MemLane")
                         .font(.headline)
                 }
@@ -181,7 +205,12 @@ struct MemLaneAppMain: App {
             MemLanePopoverView(coordinator: coordinator)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: coordinator.menuBarIconName)
+                if !coordinator.scheduler.redlineActive, let trayImg = BrandAssets.trayTemplateImage() {
+                    Image(nsImage: trayImg)
+                        .renderingMode(.template)
+                } else {
+                    Image(systemName: coordinator.menuBarIconName)
+                }
                 Text(coordinator.menuBarTitle)
                     .monospacedDigit()
             }
