@@ -1,0 +1,108 @@
+import Darwin
+import Foundation
+
+public actor SessionHibernator {
+  private let store: StateStore
+  private let controller: any ProcessSignalControlling
+  private let binary: String?
+  private var records: [HibernatedSessionRecord]
+  private var resuming = Set<String>()
+
+  public init(
+    store: StateStore,
+    signalController: any ProcessSignalControlling = DarwinProcessSignalController(),
+    herdrBinaryPath: String? = nil
+  ) {
+    self.store = store
+    controller = signalController
+    binary = herdrBinaryPath
+    records = store.loadHibernated()
+  }
+
+  public func hibernatedRecords() -> [HibernatedSessionRecord] { records }
+
+  public func tick(
+    snapshot: InterpretedSnapshot, config: MemLaneConfig, evaluation: PolicyEvaluation,
+    now: Date = Date()
+  ) async -> String? {
+    guard config.autoHibernateIdleSessionsEnabled, snapshot.herdrAvailable else { return nil }
+    for group in snapshot.groups {
+      guard let since = group.agentSession?.observedIdleSince,
+        now.timeIntervalSince(since) >= Double(config.idleHibernateMinutes) * 60
+      else { continue }
+      if let record = saveAndTerminate(group, now: now) { return "已休眠 \(record.title)" }
+    }
+    return nil
+  }
+
+  public func hibernate(group: InterpretedGroup) async -> HibernatedSessionRecord? {
+    saveAndTerminate(group, now: Date())
+  }
+
+  private func saveAndTerminate(_ group: InterpretedGroup, now: Date) -> HibernatedSessionRecord? {
+    guard !group.protectedGroup, !group.isSuspendedByMemLane, let session = group.agentSession,
+      session.canAutoResume, session.isIdleOrDone, let id = session.sessionId,
+      !records.contains(where: { $0.sessionId == id })
+    else { return nil }
+    let targets = group.memberIdentities.filter { member in
+      guard member.pid > 1, member.pid != getpid(), member.pid != session.shellPid,
+        group.memberPids.contains(member.pid), controller.matches(member)
+      else { return false }
+      if member.pid == group.rootPid && protectedExecutable(group.executablePath) { return false }
+      var name = [CChar](repeating: 0, count: 1024)
+      if proc_name(member.pid, &name, UInt32(name.count)) > 0 {
+        return !name.withUnsafeBufferPointer {
+          protectedExecutable(String(cString: $0.baseAddress!))
+        }
+      }
+      return !(controller is DarwinProcessSignalController)
+    }
+    guard !targets.isEmpty else { return nil }
+    let record = HibernatedSessionRecord(
+      paneId: session.paneId, workspaceId: session.workspaceId, tabId: session.tabId,
+      agent: session.agent, sessionId: id, title: session.title, cwd: session.cwd,
+      cmdline: group.commandLinePreview, hibernatedAt: now,
+      freedBytesEstimate: group.totalFootprintBytes)
+    do { try store.saveHibernated(records + [record]) } catch { return nil }
+    records.append(record)
+    var delivered = false
+    for member in targets where controller.matches(member) {
+      if controller.sendSignal(SIGTERM, to: member.pid) == 0 { delivered = true }
+    }
+    guard delivered else {
+      let previous = Array(records.dropLast())
+      do {
+        try store.saveHibernated(previous)
+        records = previous
+      } catch { return nil }
+      return nil
+    }
+    return record
+  }
+
+  public func resume(sessionId: String, activeSessions: [HerdrAgentSession]) async -> Bool {
+    guard !activeSessions.contains(where: { $0.sessionId == sessionId }),
+      let record = records.first(where: { $0.sessionId == sessionId }),
+      record.agent.lowercased() == "claude",
+      resuming.insert(sessionId).inserted
+    else { return false }
+    defer { resuming.remove(sessionId) }
+    let binary = self.binary
+    let success = await Task.detached {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: binary ?? "/usr/bin/env")
+      process.arguments =
+        (binary == nil ? ["herdr"] : []) + [
+          "pane", "run", record.paneId, "claude", "--resume", sessionId,
+        ]
+      do { try process.run() } catch { return false }
+      process.waitUntilExit()
+      return process.terminationReason == .exit && process.terminationStatus == 0
+    }.value
+    guard success else { return false }
+    let remaining = records.filter { $0.sessionId != sessionId }
+    do { try store.saveHibernated(remaining) } catch { return false }
+    records = remaining
+    return true
+  }
+}
