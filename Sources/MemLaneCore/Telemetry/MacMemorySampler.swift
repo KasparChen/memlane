@@ -40,19 +40,21 @@ public final class MacMemorySampler: @unchecked Sendable {
 
     // A sandbox may deny the boot UUID. Never reuse persisted identities
     // across launches when neither kernel identifier is accessible.
-    private static let localIdentity = "local-" + UUID().uuidString
-
-    public func currentBootUUID() -> String {
+    private static let resolvedBootUUID: String = {
         var bytes = [UInt8](repeating: 0, count: 128)
         var size = bytes.count
         guard sysctlbyname("kern.bootsessionuuid", &bytes, &size, nil, 0) == 0, bytes[0] != 0 else {
             var boot = timeval()
             size = MemoryLayout.size(ofValue: boot)
-            guard sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0 else { return Self.localIdentity }
+            guard sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0 else {
+                return "local-" + UUID().uuidString
+            }
             return "boot-\(boot.tv_sec).\(boot.tv_usec)"
         }
         return String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
-    }
+    }()
+
+    public func currentBootUUID() -> String { Self.resolvedBootUUID }
 
     public func sampleMemory() -> SystemMemoryMetrics {
         let host = mach_host_self()
@@ -78,6 +80,17 @@ public final class MacMemorySampler: @unchecked Sendable {
         let active = bytes(vm.active_count)
         let wired = bytes(vm.wire_count)
         let compressed = bytes(vm.compressor_page_count)
+        let currentPressure = lock.withLock { () -> MemoryPressureLevel in
+            if monitor != nil { return pressure }
+            var rawLevel: Int32 = 1
+            var levelSize = MemoryLayout.size(ofValue: rawLevel)
+            guard sysctlbyname("kern.memorystatus_vm_pressure_level", &rawLevel, &levelSize, nil, 0) == 0 else {
+                return pressure
+            }
+            if rawLevel >= 4 { return .critical }
+            if rawLevel >= 2 { return .warning }
+            return .normal
+        }
         return SystemMemoryMetrics(
             totalPhysicalBytes: total, activeBytes: active, wiredBytes: wired,
             compressedBytes: compressed, inactiveBytes: bytes(vm.inactive_count), freeBytes: bytes(vm.free_count),
@@ -85,6 +98,6 @@ public final class MacMemorySampler: @unchecked Sendable {
             swapTotalBytes: swap.xsu_total, swapUsedBytes: swap.xsu_used, swapFreeBytes: swap.xsu_avail,
             diskDataAvailableBytes: disk.f_bavail * UInt64(disk.f_bsize),
             diskDataTotalBytes: disk.f_blocks * UInt64(disk.f_bsize),
-            pressureLevel: lock.withLock { pressure }, pageSize: UInt64(page))
+            pressureLevel: currentPressure, pageSize: UInt64(page))
     }
 }

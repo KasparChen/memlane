@@ -8,3 +8,11 @@ dist/
 DerivedData/
 *.log
 .worktrees/
+
+# Local brand exploration drafts (keep final icon assets tracked)
+assets/brand/concepts/
+assets/brand/v2/
+assets/brand/v3/
+assets/brand/final/final-preview.html
+assets/brand/final/final-preview.png
+assets/brand/final/MemLane-Icon-Mono.svg

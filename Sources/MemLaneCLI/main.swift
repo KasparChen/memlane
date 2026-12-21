@@ -123,6 +123,15 @@ struct MemLaneCLI {
         return execResult.exitCode
     }
 
+    private static func printJSON<T: Encodable>(_ value: T) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(value), let str = String(data: data, encoding: .utf8) {
+            print(str)
+        }
+    }
+
     static func statusCommand(jsonOutput: Bool) async {
         let client = BrokerClient()
         if client.isServerAvailable(),
@@ -130,12 +139,7 @@ struct MemLaneCLI {
            resp.ok,
            let payload = resp.statusPayload {
             if jsonOutput {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                encoder.dateEncodingStrategy = .iso8601
-                if let data = try? encoder.encode(payload), let str = String(data: data, encoding: .utf8) {
-                    print(str)
-                }
+                printJSON(payload)
                 return
             }
 
@@ -149,42 +153,40 @@ struct MemLaneCLI {
             return
         }
 
-        // Broker 未运行时回退本地实时采样
-        let engine = TelemetryEngine()
-        let snap = engine.captureSnapshot()
+        // Broker 未运行时回退本地轻量内存采样（不扫描全机进程，红线口径与 PolicyEngine 一致）
+        let memory = MacMemorySampler().sampleMemory()
         let store = StateStore()
         let config = store.loadConfig()
         let suspended = store.loadSuspended()
         let hibernated = store.loadHibernated()
+        let emptySegments = MemorySegmentBreakdown(
+            totalPhysicalBytes: memory.totalPhysicalBytes, effectiveUsedBytes: memory.effectiveUsedBytes,
+            fixedBytes: 0, pinnedBytes: 0, managedBytes: 0, reserveBytes: 0, unattributedResidualBytes: 0)
+        let eval = PolicyEngine.evaluate(memory: memory, segments: emptySegments, config: config)
 
         if jsonOutput {
             let payload = BrokerStatusPayload(
                 mode: config.mode,
-                usedPercent: snap.memory.usedPercent,
-                effectiveCeilingPercent: config.effectiveCeilingPercent,
-                swapUsedBytes: snap.memory.swapUsedBytes,
-                swapTotalBytes: snap.memory.swapTotalBytes,
-                diskAvailableGB: snap.memory.diskAvailableGB,
-                redlineActive: snap.memory.diskAvailableGB < config.diskRedlineGB || snap.memory.swapUsedPercent >= config.swapRedlinePercent,
+                usedPercent: memory.usedPercent,
+                effectiveCeilingPercent: eval.effectiveCeilingPercent,
+                swapUsedBytes: memory.swapUsedBytes,
+                swapTotalBytes: memory.swapTotalBytes,
+                diskAvailableGB: memory.diskAvailableGB,
+                redlineActive: eval.redlineActive,
                 runningJobs: [],
                 queuedJobs: [],
                 suspendedCount: suspended.count,
                 hibernatedCount: hibernated.count
             )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            if let data = try? encoder.encode(payload), let str = String(data: data, encoding: .utf8) {
-                print(str)
-            }
+            printJSON(payload)
             return
         }
 
         print("MemLane 状态（App 未运行，本地只读采样）")
-        print("  配置模式 : \(config.mode.displayName)（上限 \(Int(config.effectiveCeilingPercent))%）")
-        print("  有效水位 : \(String(format: "%.1f%%", snap.memory.usedPercent)) (\(ByteFormatter.format(snap.memory.effectiveUsedBytes)) / \(ByteFormatter.format(snap.memory.totalPhysicalBytes)))")
-        print("  Swap     : \(ByteFormatter.format(snap.memory.swapUsedBytes)) / \(ByteFormatter.format(snap.memory.swapTotalBytes))")
-        print("  磁盘剩余 : \(String(format: "%.1f GB", snap.memory.diskAvailableGB))")
+        print("  配置模式 : \(config.mode.displayName)（上限 \(Int(eval.effectiveCeilingPercent))%）")
+        print("  有效水位 : \(String(format: "%.1f%%", memory.usedPercent)) (\(ByteFormatter.format(memory.effectiveUsedBytes)) / \(ByteFormatter.format(memory.totalPhysicalBytes)))")
+        print("  Swap     : \(ByteFormatter.format(memory.swapUsedBytes)) / \(ByteFormatter.format(memory.swapTotalBytes))")
+        print("  磁盘剩余 : \(String(format: "%.1f GB", memory.diskAvailableGB))\(eval.redlineActive ? " [红线告警]" : "")")
         print("  滞留暂停 : \(suspended.count) 组 | 已休眠会话: \(hibernated.count)")
     }
 
@@ -326,19 +328,23 @@ struct MemLaneCLI {
         let sampler = ProcessSampler()
         var peakBytes: UInt64 = 0
 
-        // 转发 SIGINT / SIGTERM 给子进程，避免 Ctrl-C 留下孤儿
+        // 转发 SIGINT / SIGTERM 给子进程及其后代树（覆盖 /bin/sh -c 包装的后台命令）
+        func signalTree(_ sig: Int32) {
+            let graph = ProcessGraph(processes: sampler.sampleProcesses())
+            let targets = graph.descendants(of: childPid).reversed() + [childPid]
+            for pid in targets where pid > 1 && pid != getpid() {
+                _ = Darwin.kill(pid, sig)
+            }
+        }
+
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
         let sigintSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-        sigintSrc.setEventHandler {
-            _ = Darwin.kill(childPid, SIGINT)
-        }
+        sigintSrc.setEventHandler { signalTree(SIGINT) }
         sigintSrc.resume()
 
         let sigtermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        sigtermSrc.setEventHandler {
-            _ = Darwin.kill(childPid, SIGTERM)
-        }
+        sigtermSrc.setEventHandler { signalTree(SIGTERM) }
         sigtermSrc.resume()
 
         while process.isRunning {

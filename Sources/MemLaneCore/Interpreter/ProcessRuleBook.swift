@@ -44,37 +44,45 @@ struct ProcessRuleBook {
         var bundle: String? = nil
     }
 
+    private static let fixedExactNames: Set<String> = [
+        "kernel_task", "launchd", "windowserver", "loginwindow", "mds", "mds_stores",
+        "coreaudiod", "bluetoothd", "memlaneapp", "herdr-daemon",
+    ]
+    private static let fixedPrefixes = ["example-vpn", "example-edr"]
+    private static let zenMainNames: Set<String> = ["zen", "zen browser", "zen-bin"]
+    private static let buildTools: Set<String> = [
+        "swift", "swiftc", "swift-frontend", "xcodebuild", "pytest", "pnpm", "cargo", "vite",
+    ]
+
     static func fixed(_ p: RawProcessInfo) -> Bool {
+        if p.pid <= 1 { return true }
         let name = p.name.lowercased()
-        let protected = [
-            "kernel_task", "launchd", "windowserver", "loginwindow", "mds", "mds_stores",
-            "example-edr", "example-edr", "example-edr", "coreaudiod", "bluetoothd", "memlaneapp", "herdr-daemon",
-        ]
-        return p.pid <= 1 || protected.contains(name) || name.hasPrefix("example-vpn") || name.hasPrefix("example-edr")
-            || name.hasPrefix("example-edr") || name.hasPrefix("example-edr")
-            || p.executablePath.lowercased().contains("/ExampleVPN.app/")
+        // 保护系统常驻、MemLane/herdr 自身及企业安全/VPN 守护进程
+        return fixedExactNames.contains(name)
+            || fixedPrefixes.contains(where: { name.hasPrefix($0) })
+            || p.executablePath.localizedCaseInsensitiveContains("/ExampleVPN.app/")
             || (name == "herdr" && (p.argv.count <= 1 || p.argv.contains("server") || p.argv.contains("daemon") || p.argv.contains("--daemon")))
     }
 
     static func zenMain(_ p: RawProcessInfo) -> Bool {
-        ["zen", "zen browser", "zen-bin"].contains(p.name.lowercased())
+        zenMainNames.contains(p.name.lowercased())
             && !p.argv.contains("-contentproc") && !headless(p)
     }
 
     static func headless(_ p: RawProcessInfo) -> Bool {
         let name = p.name.lowercased()
         return name.contains("playwright") || name.contains("headless")
-            || p.argv.contains { $0.hasPrefix("--headless") || $0.lowercased().contains("playwright") }
+            || p.argv.contains { $0.hasPrefix("--headless") || $0.localizedCaseInsensitiveContains("playwright") }
     }
 
     static func describe(_ p: RawProcessInfo, graph: ProcessGraph) -> Label {
         let name = p.name.lowercased()
         let path = p.executablePath.lowercased()
-        let args = p.argv.map { $0.lowercased() }
         let display = p.name.isEmpty ? "进程 \(p.pid)" : p.name
         if name.hasPrefix("chatapp") || path.contains("/chatapp.app/") || name.hasPrefix("chatapp")
             || path.contains("/chatapp.app/")
         {
+            let args = p.argv.map { $0.lowercased() }
             let main = args.contains("--scene=main-window")
             let explorer = args.contains("--scene=doc-tab")
             let renderer = args.contains("--type=renderer") || (args.count > 1 && name.contains("renderer"))
@@ -95,14 +103,16 @@ struct ProcessRuleBook {
         if name.contains("virtualization") || path.contains("com.apple.virtualization") {
             return Label(name: "虚拟机引擎", subtitle: "Docker / OrbStack 虚拟化进程", badge: .suggestPin, bundle: "Virtualization")
         }
-        if args.contains(where: { $0.contains("mcp") }) || name.contains("mcp") {
+        if name.contains("mcp") || p.argv.contains(where: { $0.localizedCaseInsensitiveContains("mcp") }) {
             return Label(name: display, subtitle: "MCP 工具服务器", badge: .safeToFreeze)
         }
         if headless(p) {
             return Label(name: display, subtitle: "无头浏览器 · 自动化任务", badge: .safeToFreeze)
         }
-        let tools = ["swift", "swiftc", "swift-frontend", "xcodebuild", "pytest", "pnpm", "cargo", "vite"]
-        if let tool = ([name] + args.map { ($0 as NSString).lastPathComponent }).first(where: tools.contains) {
+        if buildTools.contains(name) {
+            return Label(name: name, subtitle: "构建或测试任务 · \(name)", badge: .safeToFreeze)
+        }
+        if let tool = p.argv.lazy.map({ ($0 as NSString).lastPathComponent.lowercased() }).first(where: buildTools.contains) {
             return Label(name: tool, subtitle: "构建或测试任务 · \(tool)", badge: .safeToFreeze)
         }
         let python = name.hasPrefix("python")

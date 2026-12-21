@@ -22,17 +22,25 @@ public actor HerdrAdapter {
     }
     private var idle: [String: Idle] = [:]
 
-    public init(herdrBinaryPath: String? = nil) {
+    public static func resolveBinaryPath(override: String? = nil) -> String? {
+        if let override { return override }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let dirs =
             [home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] + path.split(separator: ":").map(String.init)
-        binary = herdrBinaryPath ?? dirs.map { $0 + "/herdr" }.first(where: FileManager.default.isExecutableFile)
+        return dirs.map { $0 + "/herdr" }.first(where: FileManager.default.isExecutableFile)
+    }
+
+    public init(herdrBinaryPath: String? = nil) {
+        binary = Self.resolveBinaryPath(override: herdrBinaryPath)
     }
 
     public func poll(force: Bool = false) async -> HerdrPollResult {
         if let pending { return await pending.value }
-        if !force, let cached, cached.time.duration(to: .now) < .seconds(3) { return cached.result }
+        if !force, let cached {
+            let ttl: Duration = cached.result.available ? .seconds(3) : .seconds(15)
+            if cached.time.duration(to: .now) < ttl { return cached.result }
+        }
         let task = Task { await refresh() }
         pending = task
         let result = await task.value

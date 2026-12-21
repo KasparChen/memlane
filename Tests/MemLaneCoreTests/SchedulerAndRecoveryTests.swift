@@ -1,4 +1,5 @@
 import Darwin
+import os
 import XCTest
 
 @testable import MemLaneCore
@@ -504,5 +505,148 @@ extension SchedulerAndRecoveryTests {
     lease.close()
     granted.close()
     await server.stop()
+  }
+}
+
+extension SchedulerAndRecoveryTests {
+  func testTerminateSuspendedClearsJournal() async throws {
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let events = OSAllocatedUnfairLock(initialState: [Int32]())
+    let signals = Signals(
+      verify: { _ in events.withLock { $0.last != SIGCONT } },
+      send: { signal, pid in
+        XCTAssertEqual(pid, 992001)
+        events.withLock { $0.append(signal) }
+        return 0
+      })
+    let journal = RecoveryJournal(store: fixture.store, signalController: signals)
+    let queue = OSSupervisorQueue(journal: journal, signalController: signals)
+    let frozen = await queue.manualFreeze(group: group(992001), rawProcesses: [raw(992001)])
+    XCTAssertTrue(frozen)
+    let result = await queue.manualTerminateSuspended(groupId: "992001")
+    XCTAssertEqual(events.withLock { $0 }, [SIGSTOP, SIGTERM, SIGCONT])
+    XCTAssertEqual(result.terminatedPids, [992001])
+    XCTAssertEqual(result.skippedCount, 0)
+    let remaining = await journal.records()
+    XCTAssertTrue(remaining.isEmpty)
+    XCTAssertTrue(fixture.store.loadSuspended().isEmpty)
+  }
+
+  func testTerminateSuspendedPartialExit() async throws {
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let events = OSAllocatedUnfairLock(initialState: [Int32]())
+    let signals = Signals(
+      verify: { id in id.pid != 901 || !events.withLock { $0.contains(SIGCONT) } },
+      send: { signal, pid in
+        events.withLock { $0.append(signal) }
+        return pid == 903 && signal == SIGCONT ? -1 : 0
+      })
+    let journal = RecoveryJournal(store: fixture.store, signalController: signals)
+    let queue = OSSupervisorQueue(journal: journal, signalController: signals)
+    let frozen = await queue.manualFreeze(
+      group: group(901, members: [901, 902, 903]), rawProcesses: [raw(901), raw(902), raw(903)])
+    XCTAssertTrue(frozen)
+    let result = await queue.manualTerminateSuspended(groupId: "901")
+    XCTAssertEqual(events.withLock { $0 }, [SIGSTOP, SIGSTOP, SIGSTOP, SIGTERM, SIGCONT,
+                                            SIGTERM, SIGCONT, SIGTERM, SIGCONT])
+    XCTAssertEqual(result.terminatedPids, [901])
+    XCTAssertEqual(result.skippedCount, 2)
+    let records = await journal.records()
+    XCTAssertEqual(records.first?.members, [identity(903)])
+    XCTAssertEqual(fixture.store.loadSuspended().first?.members, [identity(903)])
+  }
+
+  func testDismissHibernated() async throws {
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let h = SessionHibernator(store: fixture.store, signalController: Signals())
+    let saved = await h.hibernate(group: group(992001, session: session()))
+    let id = try XCTUnwrap(saved?.sessionId)
+    XCTAssertEqual(fixture.store.loadHibernated().count, 1)
+    let removed = await h.dismiss(sessionId: id)
+    let again = await h.dismiss(sessionId: id)
+    let records = await h.hibernatedRecords()
+    XCTAssertTrue(removed)
+    XCTAssertFalse(again)
+    XCTAssertTrue(records.isEmpty)
+    XCTAssertTrue(fixture.store.loadHibernated().isEmpty)
+  }
+
+  func testTerminateRunning() async throws {
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let sent = OSAllocatedUnfairLock(initialState: [Int32]())
+    let server = BrokerServer(paths: fixture.store.paths, store: fixture.store,
+      signalController: Signals(send: { signal, pid in
+        XCTAssertEqual(signal, SIGTERM)
+        sent.withLock { $0.append(pid) }
+        return 0
+      }))
+    let client = try await pairedClient(server)
+    let lease = try await background {
+      try client.acquireLease(jobId: "job", label: "job", commandKey: "job", estimatedMB: 1,
+                              holderPid: 901, holderStartSec: 100, holderStartUsec: 42)
+    }
+    let ok = await server.terminateRunning(jobId: "job")
+    XCTAssertTrue(ok)
+    XCTAssertEqual(sent.withLock { $0 }, [901])
+    let state = await server.snapshot()
+    XCTAssertEqual(state.running.count, 1)
+    lease.close()
+    await server.stop()
+  }
+
+  func testManualCloseAllowsAppAndAgentWhileRespectingProtection() async throws {
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let sent = OSAllocatedUnfairLock(initialState: [Int32]())
+    let signals = Signals(
+      verify: { id in !sent.withLock { $0.contains(id.pid) } },
+      send: { signal, pid in
+        XCTAssertEqual(signal, SIGTERM)
+        sent.withLock { $0.append(pid) }
+        return 0
+      })
+    let journal = RecoveryJournal(store: fixture.store, signalController: signals)
+    let queue = OSSupervisorQueue(journal: journal, signalController: signals)
+
+    // 1. 普通 suggestPin 应用（canTerminate == false）允许单行手动关闭
+    let appGroup = InterpretedGroup(
+      id: "app-501", displayName: "Zen", subtitle: "主窗口",
+      category: .managed, safetyBadge: .suggestPin,
+      totalFootprintBytes: 500, cpuPercent: 0, rootPid: 501, memberPids: [501],
+      memberIdentities: [identity(501)], pgids: [], isPinned: false, matchedPinRuleId: nil,
+      isFocused: false, isSuspendedByMemLane: false, canFreeze: false, canTerminate: false,
+      defaultSelectedForCleanup: false, agentSession: nil, executablePath: "/Applications/Zen.app/Contents/MacOS/zen",
+      commandLinePreview: "zen", cwd: nil, suggestedPinRule: nil, childCount: 0)
+    let appRes = await queue.manualClose(group: appGroup, rawProcesses: [raw(501, name: "zen")])
+    XCTAssertEqual(appRes.terminatedPids, [501])
+    XCTAssertEqual(appRes.skippedCount, 0)
+
+    // 2. Agent 会话允许关闭 agent 进程但保留 shellPid
+    let agentSess = HerdrAgentSession(
+      paneId: "p1", workspaceId: "w1", tabId: "t1", agent: "claude", status: "working",
+      title: "coding", cwd: "/tmp", focused: false, sessionId: "s1", shellPid: 600,
+      foregroundPids: [601], foregroundPgid: 601)
+    let agentGroup = InterpretedGroup(
+      id: "herdr:p1", displayName: "claude · coding", subtitle: "working",
+      category: .agent, safetyBadge: .safeToFreeze,
+      totalFootprintBytes: 600, cpuPercent: 0, rootPid: 600, memberPids: [600, 601],
+      memberIdentities: [identity(600), identity(601)], pgids: [601], isPinned: false, matchedPinRuleId: nil,
+      isFocused: false, isSuspendedByMemLane: false, canFreeze: true, canTerminate: false,
+      defaultSelectedForCleanup: false, agentSession: agentSess, executablePath: "/bin/zsh",
+      commandLinePreview: "claude", cwd: "/tmp", suggestedPinRule: nil, childCount: 1)
+    let agentRes = await queue.manualClose(
+      group: agentGroup,
+      rawProcesses: [raw(600, name: "zsh"), raw(601, parent: 600, name: "claude", foreground: true)])
+    XCTAssertEqual(agentRes.terminatedPids, [601])
+    XCTAssertEqual(agentRes.skippedCount, 1)
+
+    // 3. 已 Pin 项受保护不被关闭
+    let pinnedRes = await queue.manualClose(group: group(701, pinned: true), rawProcesses: [raw(701)])
+    XCTAssertTrue(pinnedRes.terminatedPids.isEmpty)
+    XCTAssertEqual(pinnedRes.skippedCount, 1)
   }
 }

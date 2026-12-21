@@ -81,6 +81,13 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
+  <!-- Limit allocator fragmentation in the resident menu app. -->
+  <key>LSEnvironment</key>
+  <dict>
+    <key>MallocMaxMagazines</key><string>1</string>
+    <key>MallocNanoZone</key><string>0</string>
+    <key>MallocSpaceEfficient</key><string>1</string>
+  </dict>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
@@ -123,6 +130,13 @@ if [[ "$INSTALL_LAUNCH_AGENT" == "true" ]]; then
   <array>
     <string>${APP_EXEC}</string>
   </array>
+  <!-- Limit allocator fragmentation in the resident menu app. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MallocMaxMagazines</key><string>1</string>
+    <key>MallocNanoZone</key><string>0</string>
+    <key>MallocSpaceEfficient</key><string>1</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>

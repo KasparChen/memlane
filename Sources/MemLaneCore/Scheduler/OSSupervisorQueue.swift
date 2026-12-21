@@ -26,19 +26,21 @@ private struct Targets {
     for group in groups where group.protectedGroup { excluded.formUnion(group.memberPids) }
   }
 
-  func members(_ group: InterpretedGroup) -> [ProcessIdentity] {
-    guard !group.protectedGroup, !group.isSuspendedByMemLane else { return [] }
+  func members(
+    _ group: InterpretedGroup, suspended: Bool = false, allowWorkingAgent: Bool = false
+  ) -> [ProcessIdentity] {
+    guard !group.protectedGroup, suspended || !group.isSuspendedByMemLane else { return [] }
     let session = group.agentSession
-    let working = session?.status.lowercased() == "working"
+    let working = !allowWorkingAgent && session?.status.lowercased() == "working"
     let members = Set(group.memberPids)
     return group.memberIdentities.filter { id in
       guard id.pid > 1, members.contains(id.pid), !excluded.contains(id.pid),
         id.pid != session?.shellPid,
         let p = raw[id.pid], id.startTimeSec == p.startTimeSec, id.startTimeUsec == p.startTimeUsec,
-        p.status == .running || p.status == .sleeping,
+        suspended ? p.status == .stopped : (p.status == .running || p.status == .sleeping),
         !protectedExecutable(p.name), !protectedExecutable(p.executablePath),
         !protectedExecutable(p.argv.first ?? ""),
-        !(p.tpgid > 0 && p.pgid == p.tpgid)
+        allowWorkingAgent || !(p.tpgid > 0 && p.pgid == p.tpgid)
       else { return false }
       if working
         && (p.pid == group.rootPid || session?.foregroundPids.contains(p.pid) == true
@@ -57,6 +59,7 @@ public actor OSSupervisorQueue {
   private let controller: any ProcessSignalControlling
   private var previousHigh = false
   private var lowSince: Date?
+  private var suspendedTargets = Set<ProcessIdentity>()
   private var ticking = false
   private var lastResumed: String?
 
@@ -72,6 +75,10 @@ public actor OSSupervisorQueue {
     snapshot: InterpretedSnapshot, rawProcesses: [RawProcessInfo], config: MemLaneConfig,
     evaluation: PolicyEvaluation, selfPid: Int32 = getpid(), now: Date = Date()
   ) async -> String? {
+    let targets = Targets(rawProcesses, selfPid: selfPid, groups: snapshot.groups)
+    suspendedTargets = Set(snapshot.groups.filter(\.isSuspendedByMemLane).flatMap {
+      targets.members($0, suspended: true)
+    })
     guard !ticking else { return nil }
     ticking = true
     defer { ticking = false }
@@ -103,7 +110,6 @@ public actor OSSupervisorQueue {
       }
       if failed { return "进程恢复失败，稍后重试" }
       guard config.autoOSSupervisorEnabled, sustained else { return nil }
-      let targets = Targets(rawProcesses, selfPid: selfPid, groups: snapshot.groups)
       let candidates = snapshot.groups.filter {
         $0.category == .managed && $0.canFreeze && !frozen.contains($0.id)
           && targets.members($0).contains(where: { controller.matches($0) })
@@ -114,11 +120,11 @@ public actor OSSupervisorQueue {
         return a.totalFootprintBytes > b.totalFootprintBytes
       }
       for group in sorted {
-        if try await journal.suspendGroup(
+        if let stopped = try await journal.suspendGroup(
           id: group.id, groupName: group.displayName, members: targets.members(group),
           reason: evaluation.redlineActive ? "触发红线" : "内存超限",
-          footprintBytes: group.totalFootprintBytes, at: now) != nil
-        {
+          footprintBytes: group.totalFootprintBytes, at: now) {
+          suspendedTargets.formUnion(stopped.members)
           return "已暂停 \(group.displayName)"
         }
       }
@@ -131,10 +137,11 @@ public actor OSSupervisorQueue {
   ) async -> Bool {
     guard group.canFreeze else { return false }
     let members = Targets(rawProcesses, selfPid: selfPid, groups: [group]).members(group)
-    return
-      (try? await journal.suspendGroup(
-        id: group.id, groupName: group.displayName, members: members, reason: "手动暂停",
-        footprintBytes: group.totalFootprintBytes)) != nil
+    let stopped = try? await journal.suspendGroup(
+      id: group.id, groupName: group.displayName, members: members, reason: "手动暂停",
+      footprintBytes: group.totalFootprintBytes)
+    if let stopped { suspendedTargets.formUnion(stopped.members) }
+    return stopped != nil
   }
 
   public func manualResume(groupId: String) async -> RecoveryOutcome {
@@ -143,15 +150,37 @@ public actor OSSupervisorQueue {
       ?? RecoveryOutcome(recoveredPids: [], skippedStalePids: [], failedPids: members.map(\.pid))
   }
 
+  public func manualTerminateSuspended(groupId: String) async
+    -> (terminatedPids: [Int32], skippedCount: Int)
+  {
+    do { return try await journal.terminateSuspended(id: groupId, allowed: suspendedTargets) }
+    catch { return ([], await journal.records().first { $0.id == groupId }?.members.count ?? 0) }
+  }
+
+  public func manualClose(
+    group: InterpretedGroup, rawProcesses: [RawProcessInfo], selfPid: Int32 = getpid()
+  ) async -> (terminatedPids: [Int32], skippedCount: Int) {
+    guard !group.protectedGroup else { return ([], Set(group.memberPids).count) }
+    return await terminateGroups([group], rawProcesses: rawProcesses, selfPid: selfPid, allowWorkingAgent: true)
+  }
+
   public func manualTerminate(
     groups: [InterpretedGroup], rawProcesses: [RawProcessInfo], selfPid: Int32 = getpid()
+  ) async -> (terminatedPids: [Int32], skippedCount: Int) {
+    let eligible = groups.filter(\.canTerminate)
+    let result = await terminateGroups(eligible, rawProcesses: rawProcesses, selfPid: selfPid, allowWorkingAgent: false)
+    return (result.terminatedPids, Set(groups.flatMap(\.memberPids)).count - result.terminatedPids.count)
+  }
+
+  private func terminateGroups(
+    _ groups: [InterpretedGroup], rawProcesses: [RawProcessInfo], selfPid: Int32, allowWorkingAgent: Bool
   ) async -> (terminatedPids: [Int32], skippedCount: Int) {
     let targets = Targets(rawProcesses, selfPid: selfPid, groups: groups)
     let suspended = await journal.suspendedPids()
     var sent = [ProcessIdentity]()
     var seen = Set<Int32>()
-    for group in groups where group.canTerminate {
-      for member in targets.members(group)
+    for group in groups {
+      for member in targets.members(group, allowWorkingAgent: allowWorkingAgent)
       where !suspended.contains(member.pid) && seen.insert(member.pid).inserted {
         if controller.matches(member), controller.sendSignal(SIGTERM, to: member.pid) == 0 {
           sent.append(member)

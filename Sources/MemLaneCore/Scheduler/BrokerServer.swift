@@ -193,6 +193,19 @@ public actor BrokerServer {
     return true
   }
 
+  public func terminateRunning(jobId: String) -> Bool {
+    guard let index = running.firstIndex(where: { $0.info.id == jobId }),
+      !controller.currentBootUUID().isEmpty else { return false }
+    let info = running[index].info
+    guard alive(info) else {
+      running.remove(at: index)
+      advance()
+      return true
+    }
+    guard info.holderPid > 1, info.holderPid != getpid() else { return false }
+    return controller.sendSignal(SIGTERM, to: info.holderPid) == 0
+  }
+
   private func alive(_ info: BrokerJobInfo) -> Bool {
     controller.matches(
       ProcessIdentity(
@@ -201,7 +214,7 @@ public actor BrokerServer {
   }
 
   public func reapDeadHolders() {
-    guard !controller.currentBootUUID().isEmpty else { return }
+    guard !(running.isEmpty && waiting.isEmpty), !controller.currentBootUUID().isEmpty else { return }
     running.removeAll { !alive($0.info) }
     let dead = waiting.filter { !alive($0.info) }
     let ids = Set(dead.map { $0.info.id })
@@ -280,7 +293,8 @@ public actor BrokerServer {
     case "heartbeat": reply(running.contains { $0.info.id == id } ? "ok" : "error")
     case "acquire":
       guard !id.isEmpty,
-        !(running + waiting).contains(where: { $0.info.id == id || $0.owner == owner }),
+        !running.contains(where: { $0.info.id == id || $0.owner == owner }),
+        !waiting.contains(where: { $0.info.id == id || $0.owner == owner }),
         let pid = request.holderPid, let sec = request.holderStartSec,
         let usec = request.holderStartUsec,
         let mb = UInt64(exactly: request.estimatedMB ?? 0), mb <= UInt64.max >> 20

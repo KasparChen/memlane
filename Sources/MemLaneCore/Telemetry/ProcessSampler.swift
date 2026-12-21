@@ -5,7 +5,10 @@ public final class ProcessSampler: @unchecked Sendable {
     private struct Entry {
         let row: RawProcessInfo
         let time: Date
+        let argvNegativeUntil: Date?
+        let cwdNegativeUntil: Date?
     }
+    private static let negativeCacheTTL: TimeInterval = 30
 
     private let lock = NSLock()
     private var previous: [Int32: Entry] = [:]
@@ -15,6 +18,14 @@ public final class ProcessSampler: @unchecked Sendable {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         nanosPerTick = Double(info.numer) / Double(info.denom)
+    }
+
+    static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
+        guard pid > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info
     }
 
     private func bsd(_ pid: Int32) -> proc_bsdinfo? {
@@ -114,7 +125,8 @@ public final class ProcessSampler: @unchecked Sendable {
             let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.stride))
             guard count > 0 else { return [] }
             var next: [Int32: Entry] = [:]
-            var args = [UInt8](repeating: 0, count: Int(ARG_MAX))
+            next.reserveCapacity(Int(count))
+            var argsBuffer: [UInt8]? = nil
             var pathBuffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
             for pid in pids.prefix(Int(count)) {
                 guard let info = bsd(pid) else { continue }
@@ -134,17 +146,45 @@ public final class ProcessSampler: @unchecked Sendable {
                 {
                     percent = Double(cpu - cached.row.cpuTimeNs) / now.timeIntervalSince(cached.time) / 1e7
                 }
+                let resolvedArgv: [String]
+                let argvNegativeUntil: Date?
+                if let cached, !cached.row.argv.isEmpty {
+                    resolvedArgv = cached.row.argv
+                    argvNegativeUntil = nil
+                } else if let until = cached?.argvNegativeUntil, now < until {
+                    resolvedArgv = []
+                    argvNegativeUntil = until
+                } else {
+                    if argsBuffer == nil {
+                        argsBuffer = [UInt8](repeating: 0, count: Int(ARG_MAX))
+                    }
+                    resolvedArgv = arguments(pid, buffer: &argsBuffer!)
+                    argvNegativeUntil = resolvedArgv.isEmpty ? now.addingTimeInterval(Self.negativeCacheTTL) : nil
+                }
+                let resolvedCwd: String?
+                let cwdNegativeUntil: Date?
+                if let cached, cached.row.cwd != nil {
+                    resolvedCwd = cached.row.cwd
+                    cwdNegativeUntil = nil
+                } else if let until = cached?.cwdNegativeUntil, now < until {
+                    resolvedCwd = nil
+                    cwdNegativeUntil = until
+                } else {
+                    resolvedCwd = cwd(pid)
+                    cwdNegativeUntil = resolvedCwd == nil ? now.addingTimeInterval(Self.negativeCacheTTL) : nil
+                }
                 let name = cString(info.pbi_name)
                 let row = RawProcessInfo(
                     pid: pid, ppid: Int32(bitPattern: info.pbi_ppid),
                     pgid: Int32(bitPattern: info.pbi_pgid), sid: getsid(pid), tpgid: Int32(bitPattern: info.e_tpgid),
                     uid: info.pbi_uid, startTimeSec: sec, startTimeUsec: usec,
                     name: name.isEmpty ? cString(info.pbi_comm) : name, executablePath: path,
-                    argv: cached.flatMap { $0.row.argv.isEmpty ? nil : $0.row.argv } ?? arguments(pid, buffer: &args),
-                    cwd: cached?.row.cwd ?? cwd(pid),
+                    argv: resolvedArgv,
+                    cwd: resolvedCwd,
                     physFootprintBytes: r?.ri_phys_footprint ?? 0, residentBytes: r?.ri_resident_size ?? 0,
                     cpuTimeNs: cpu, cpuPercent: percent, status: status(info.pbi_status), rusageReadable: r != nil)
-                next[pid] = Entry(row: row, time: now)
+                next[pid] = Entry(
+                    row: row, time: now, argvNegativeUntil: argvNegativeUntil, cwdNegativeUntil: cwdNegativeUntil)
             }
             previous = next
             return next.values.map(\.row).sorted { $0.pid < $1.pid }

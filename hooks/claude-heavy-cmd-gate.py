@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MemLane PreToolUse Hook for Claude Code / Codex / Codex.
+"""MemLane PreToolUse Hook for Claude Code / Codex.
 
 作用：在 Agent 执行重型本地命令（测试套件、构建、无头浏览器/Playwright、批量脚本）前，
 透明地将其改写为 `memlane run --label <short> -- sh -c <quoted_cmd>` 接入本机 Broker 队列。

@@ -15,7 +15,7 @@ public actor SessionHibernator {
   ) {
     self.store = store
     controller = signalController
-    binary = herdrBinaryPath
+    binary = HerdrAdapter.resolveBinaryPath(override: herdrBinaryPath)
     records = store.loadHibernated()
   }
 
@@ -78,6 +78,15 @@ public actor SessionHibernator {
       return nil
     }
     return record
+  }
+
+  public func dismiss(sessionId: String) -> Bool {
+    guard !resuming.contains(sessionId), records.contains(where: { $0.sessionId == sessionId })
+    else { return false }
+    let next = records.filter { $0.sessionId != sessionId }
+    do { try store.saveHibernated(next) } catch { return false }
+    records = next
+    return true
   }
 
   public func resume(sessionId: String, activeSessions: [HerdrAgentSession]) async -> Bool {

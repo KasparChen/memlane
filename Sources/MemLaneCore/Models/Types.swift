@@ -35,7 +35,6 @@ public struct MemLanePaths: Sendable, Equatable {
     public var hibernatedFile: URL { stateDir.appendingPathComponent("hibernated.json") }
     public var jobProfilesFile: URL { stateDir.appendingPathComponent("job_profiles.json") }
     public var socketPath: String { stateDir.appendingPathComponent("memlane.sock").path }
-    public var logFile: URL { stateDir.appendingPathComponent("memlane.log") }
 
     public func ensureDirectories() throws {
         let fm = FileManager.default
@@ -465,6 +464,10 @@ public struct InterpretedGroup: Codable, Sendable, Identifiable, Equatable {
         self.suggestedPinRule = suggestedPinRule
         self.childCount = childCount
     }
+
+    public var isCleanupCandidate: Bool {
+        category != .fixed && !isPinned && !isFocused && canTerminate
+    }
 }
 
 public struct MemorySegmentBreakdown: Codable, Sendable, Equatable {
@@ -531,9 +534,7 @@ public struct InterpretedSnapshot: Codable, Sendable, Equatable {
     }
 
     public var cleanupCandidates: [InterpretedGroup] {
-        groups.filter {
-            $0.category != .fixed && !$0.isPinned && !$0.isFocused && $0.canTerminate
-        }
+        groups.filter(\.isCleanupCandidate)
     }
 }
 
