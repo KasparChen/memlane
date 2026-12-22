@@ -43,15 +43,15 @@ cp "$APP_BIN" "$MACOS_DIR/MemLaneApp"
 cp "$CLI_BIN" "$MACOS_DIR/memlane"
 chmod +x "$MACOS_DIR/MemLaneApp" "$MACOS_DIR/memlane"
 
-BRAND_DIR="$ROOT_DIR/assets/brand/final"
-if [[ -f "$BRAND_DIR/AppIcon.icns" ]]; then
-  cp "$BRAND_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+ICONS_DIR="$ROOT_DIR/assets/icons"
+if [[ -f "$ICONS_DIR/AppIcon.icns" ]]; then
+  cp "$ICONS_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
-if [[ -f "$BRAND_DIR/TrayIconTemplate.png" ]]; then
-  cp "$BRAND_DIR/TrayIconTemplate.png" "$RESOURCES_DIR/TrayIconTemplate.png"
+if [[ -f "$ICONS_DIR/TrayIconTemplate.png" ]]; then
+  cp "$ICONS_DIR/TrayIconTemplate.png" "$RESOURCES_DIR/TrayIconTemplate.png"
 fi
-if [[ -f "$BRAND_DIR/TrayIconTemplate@2x.png" ]]; then
-  cp "$BRAND_DIR/TrayIconTemplate@2x.png" "$RESOURCES_DIR/TrayIconTemplate@2x.png"
+if [[ -f "$ICONS_DIR/TrayIconTemplate@2x.png" ]]; then
+  cp "$ICONS_DIR/TrayIconTemplate@2x.png" "$RESOURCES_DIR/TrayIconTemplate@2x.png"
 fi
 
 cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
