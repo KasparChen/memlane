@@ -40,7 +40,16 @@ public final class StateStore: @unchecked Sendable {
     }
   }
 
-  public func loadConfig() -> MemLaneConfig { load(paths.configFile, fallback: MemLaneConfig()) }
+  public func loadConfig() -> MemLaneConfig {
+    // A user may supply just the protection list before the app has saved its first settings.
+    guard let data = try? Data(contentsOf: paths.configFile) else { return MemLaneConfig() }
+    let decoder = JSONDecoder()
+    if let config = try? decoder.decode(MemLaneConfig.self, from: data) { return config }
+    struct Protection: Decodable { let protectedProcessNames: [String] }
+    var config = MemLaneConfig()
+    config.protectedProcessNames = try? decoder.decode(Protection.self, from: data).protectedProcessNames
+    return config
+  }
   public func saveConfig(_ value: MemLaneConfig) throws { try save(value, to: paths.configFile) }
 
   public func loadPins() -> [PinRule] { load(paths.pinsFile, fallback: []) }

@@ -5,7 +5,7 @@ import XCTest
 @testable import MemLaneCore
 
 private final class Fixture {
-  let root = URL(fileURLWithPath: "/tmp/ml-\(UUID().uuidString)")
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("ml-\(UUID().uuidString.prefix(12))")
   let store: StateStore
   init() throws {
     store = StateStore(
@@ -39,6 +39,8 @@ final class SchedulerAndRecoveryTests: XCTestCase, @unchecked Sendable {
         kind: .herdrPane, matchValue: "a", displayName: "pane",
         createdAt: Date(timeIntervalSince1970: 0))
     ]
+    try Data(#"{"protectedProcessNames":["example-vpn"]}"#.utf8).write(to: paths.configFile)
+    XCTAssertEqual(store.loadConfig().protectedProcessNames, ["example-vpn"])
     try store.saveConfig(.init())
     let before = try FileManager.default.attributesOfItem(atPath: paths.configFile.path)
     try store.saveConfig(.init(mode: .focusCoexist))
@@ -422,8 +424,12 @@ extension SchedulerAndRecoveryTests {
     try "#!/bin/sh\n[ \"$*\" = 'pane run pane1 claude --resume abc' ]\n".write(
       to: script, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.paths.hibernatedFile)) as? [[String: Any]])
+    old[0]["cmdline"] = "legacy"
+    try JSONSerialization.data(withJSONObject: old).write(to: store.paths.hibernatedFile)
     let restart = SessionHibernator(
       store: store, signalController: signals, herdrBinaryPath: script.path)
+    XCTAssertFalse(try String(contentsOf: store.paths.hibernatedFile, encoding: .utf8).contains("cmdline"))
     let duplicate = await restart.resume(sessionId: "abc", activeSessions: [session()])
     XCTAssertFalse(duplicate)
     let success = await restart.resume(sessionId: "abc", activeSessions: [])
@@ -565,6 +571,9 @@ extension SchedulerAndRecoveryTests {
     let saved = await h.hibernate(group: group(992001, session: session()))
     let id = try XCTUnwrap(saved?.sessionId)
     XCTAssertEqual(fixture.store.loadHibernated().count, 1)
+    let data = try Data(contentsOf: fixture.store.paths.hibernatedFile)
+    let recordsOnDisk = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+    XCTAssertNil(recordsOnDisk.first?["cmdline"])
     let removed = await h.dismiss(sessionId: id)
     let again = await h.dismiss(sessionId: id)
     let records = await h.hibernatedRecords()

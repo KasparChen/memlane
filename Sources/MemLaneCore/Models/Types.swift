@@ -227,6 +227,30 @@ public struct RawProcessInfo: Codable, Sendable, Identifiable, Equatable {
         }
         return executablePath.isEmpty ? name : executablePath
     }
+
+    // Match against the original argv for pin rules. Only this filtered view goes to the UI.
+    private static let credentials = try! NSRegularExpression(
+        pattern: #"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s?#]+@|(?:\b|_)(?:token|api[-_]?key|password|passwd|secret|authorization)\b["']?(?:\s*[:=]\s*|\s+|$)"#)
+
+    var commandLinePreview: String {
+        let line = commandLine
+        // Hide the tail at the first sensitive option, including quoted or multi-word values.
+        var preview = ""
+        var start = line.startIndex
+        for match in Self.credentials.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+            guard let range = Range(match.range, in: line) else { return "[redacted]" }
+            preview += line[start..<range.lowerBound]
+            if let scheme = Range(match.range(at: 1), in: line) {
+                preview += line[scheme] + "[redacted]@"
+                start = range.upperBound
+            } else {
+                preview += line[range] + "[redacted]"
+                return String(preview.prefix(240))
+            }
+        }
+        preview += line[start...]
+        return String(preview.prefix(240))
+    }
 }
 
 public struct SystemSnapshot: Codable, Sendable, Equatable {
@@ -580,6 +604,7 @@ public enum OperatingMode: String, Codable, Sendable, Equatable, CaseIterable {
 
 public struct MemLaneConfig: Codable, Sendable, Equatable {
     public var mode: OperatingMode
+    public var protectedProcessNames: [String]?
     public var customCeilingPercent: Double?
     public var maxBrokerConcurrencyOverride: Int?
     public var autoOSSupervisorEnabled: Bool
@@ -672,39 +697,27 @@ public struct SuspendedProcessRecord: Codable, Sendable, Identifiable, Equatable
 public struct HibernatedSessionRecord: Codable, Sendable, Identifiable, Equatable {
     public let id: String
     public let paneId: String
-    public let workspaceId: String
-    public let tabId: String
     public let agent: String
     public let sessionId: String
     public let title: String
     public let cwd: String
-    public let cmdline: String
-    public let hibernatedAt: Date
     public let freedBytesEstimate: UInt64
 
     public init(
         id: String? = nil,
         paneId: String,
-        workspaceId: String,
-        tabId: String,
         agent: String,
         sessionId: String,
         title: String,
         cwd: String,
-        cmdline: String,
-        hibernatedAt: Date = Date(),
         freedBytesEstimate: UInt64
     ) {
         self.id = id ?? sessionId
         self.paneId = paneId
-        self.workspaceId = workspaceId
-        self.tabId = tabId
         self.agent = agent
         self.sessionId = sessionId
         self.title = title
         self.cwd = cwd
-        self.cmdline = cmdline
-        self.hibernatedAt = hibernatedAt
         self.freedBytesEstimate = freedBytesEstimate
     }
 }

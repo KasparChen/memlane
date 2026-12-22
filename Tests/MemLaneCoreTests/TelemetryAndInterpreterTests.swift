@@ -124,47 +124,55 @@ extension TelemetryAndInterpreterTests {
 
     private var offline: HerdrPollResult { .init(available: false, sessions: []) }
 
-    func testLarkAndPins() throws {
+    func testRendererAndPins() throws {
         let rows = [
-            process(10, 1, "Lark"), process(11, 10, "Lark Helper", ["--type=renderer", "--scene=main-window"]),
-            process(12, 10, "Lark Helper", ["--scene=doc-tab"]),
-            process(13, 10, "Lark Helper", ["--type=renderer"]),
+            process(10, 1, "Browser", ["--type=renderer"]),
+            process(11, 10, "Example Helper (Renderer)", nil),
         ]
         let input = snapshot(rows)
         let interpreter = ProcessInterpreter()
         let groups = interpreter.interpret(snapshot: input, herdr: offline, pinRules: [], selfPid: 99).groups
-        for group in groups where group.rootPid <= 11 {
+        XCTAssertEqual(groups.count, 2)
+        for group in groups {
             XCTAssertEqual(group.safetyBadge, .suggestPin)
-            XCTAssertEqual(group.suggestedPinRule?.matchValue, "ChatApp:main")
-            XCTAssertEqual(group.suggestedPinRule?.kind, .appBundle)
-        }
-        for group in groups where group.rootPid >= 12 {
-            XCTAssertEqual(group.subtitle, "协作客户端 · 后台云文档页（可安全清理）")
-            XCTAssertEqual(group.safetyBadge, .safeToClean)
-            XCTAssertTrue(group.defaultSelectedForCleanup)
+            XCTAssertFalse(group.defaultSelectedForCleanup)
+            XCTAssertFalse(group.canTerminate)
         }
         let rules = [
-            try XCTUnwrap(groups.first?.suggestedPinRule),
-            PinRule(kind: .commandOrPath, matchValue: "doc-tab", displayName: "doc"),
-            PinRule(
-                kind: .processInstance, matchValue: rows[3].identity(bootUUID: "boot").stableKey, displayName: "one"),
+            PinRule(kind: .commandOrPath, matchValue: "--type=renderer", displayName: "renderer"),
+            try XCTUnwrap(groups.last?.suggestedPinRule),
         ]
         let pinned = interpreter.interpret(snapshot: input, herdr: offline, pinRules: rules, selfPid: 99).groups
-        XCTAssertEqual(pinned.map(\.matchedPinRuleId), [rules[0].id, rules[0].id, rules[1].id, rules[2].id])
+        XCTAssertEqual(pinned.map(\.matchedPinRuleId), rules.map(\.id))
         XCTAssertTrue(pinned.allSatisfy { $0.isPinned && !$0.canTerminate && !$0.defaultSelectedForCleanup })
+    }
+
+    func testRedactionBeforePreviewLimit() throws {
+        for args in [[#"{"password":"private"}"#], ["--token=private"], ["--api-key", "private value"], ["--password", "private"],
+                     ["-H", "Authorization: Bearer private"], ["API_KEY=private"], ["--access-token", "private"],
+                     ["https://private:" + String(repeating: "x", count: 300) + "@example.com/path"]] {
+            let row = process(10, 1, "tool", args)
+            let result = ProcessInterpreter().interpret(snapshot: snapshot([row]), herdr: offline, pinRules: [])
+            let preview = try XCTUnwrap(result.groups.first?.commandLinePreview)
+            XCTAssertFalse(preview.contains("private"))
+            XCTAssertTrue(preview.contains("[redacted]"))
+            XCTAssertTrue(row.commandLine.contains("private"))
+        }
+        XCTAssertEqual(process(10, 1, "tool", ["--help"]).commandLinePreview, "tool --help")
     }
 
     func testPaneTreeAndFixedPrecedence() throws {
         let rows = [
             process(10, 1, "zsh"), process(11, 10, "claude"), process(12, 11, "node", ["mcp"]),
             process(13, 1, "python"), process(14, 13, "child"), process(15, 10, "example-edr"),
+            process(16, 10, "Browser", ["--type=renderer"], bytes: 0),
         ]
         let session = HerdrAgentSession(
             paneId: "p", workspaceId: "w", tabId: "t", agent: "Claude",
             status: "idle", title: "Project", cwd: "/", focused: false, contextSummary: "35%",
             shellPid: 10, foregroundPids: [11, 13])
         let herdr = HerdrPollResult(available: true, sessions: [session])
-        let interpreter = ProcessInterpreter()
+        let interpreter = ProcessInterpreter(protectedProcessNames: ["Example-EDR"])
         let result = interpreter.interpret(
             snapshot: snapshot(rows), herdr: herdr, pinRules: [], suspendedPids: [12], selfPid: 99)
         let group = try XCTUnwrap(result.groups.first { $0.category == .agent })
@@ -208,12 +216,13 @@ extension TelemetryAndInterpreterTests {
     func testProtectedProcessesAndMissingArguments() {
         let names = [
             "kernel_task", "launchd", "WindowServer", "loginwindow", "mds", "mds_stores",
-            "example-edr", "example-edr", "example-edr", "example-vpn", "coreaudiod", "bluetoothd", "MemLaneApp",
+            "example-vpn", "example-edr", "configd", "securityd", "coreaudiod", "bluetoothd", "MemLaneApp",
         ]
         var rows = names.enumerated().map { process(Int32($0.offset + 20), 1, $0.element) }
         rows.append(process(50, 1, "herdr", ["daemon"]))
-        rows.append(process(51, 1, "Lark Helper (Renderer)", nil))
-        let result = ProcessInterpreter().interpret(snapshot: snapshot(rows), herdr: offline, pinRules: [], selfPid: 99)
+        rows.append(process(51, 1, "Example Helper (Renderer)", nil))
+        let interpreter = ProcessInterpreter(protectedProcessNames: ["example-vpn", "example-edr"])
+        let result = interpreter.interpret(snapshot: snapshot(rows), herdr: offline, pinRules: [], selfPid: 99)
         XCTAssertEqual(result.groups.filter { $0.category == .fixed }.count, names.count + 1)
         XCTAssertTrue(result.cleanupCandidates.isEmpty)
         XCTAssertTrue(result.groups.allSatisfy { !$0.canFreeze && !$0.defaultSelectedForCleanup })

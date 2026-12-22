@@ -435,7 +435,6 @@ struct ProcessRowView: View {
         if !group.subtitle.isEmpty {
             let subtitle = group.subtitle
                 .replacingOccurrences(of: "Zen 浏览器 · ", with: "")
-                .replacingOccurrences(of: "协作客户端 · ", with: "")
                 .replacingOccurrences(of: "（可安全清理）", with: " · 可安全清理")
             parts.append(subtitle)
         }

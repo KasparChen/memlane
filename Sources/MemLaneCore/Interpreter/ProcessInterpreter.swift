@@ -1,7 +1,11 @@
 import Foundation
 
 public final class ProcessInterpreter: Sendable {
-    public init() {}
+    private let protectedNames: Set<String>
+
+    public init(protectedProcessNames: [String] = []) {
+        protectedNames = Set(protectedProcessNames.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty })
+    }
 
     public func interpret(
         snapshot: SystemSnapshot, herdr: HerdrPollResult, pinRules: [PinRule],
@@ -19,7 +23,7 @@ public final class ProcessInterpreter: Sendable {
             guard let root = members.first else { return }
             let label: ProcessRuleBook.Label
             if fixed {
-                label = .init(name: root.name, subtitle: "系统常驻或当前进程链", badge: .untouchable, category: .fixed)
+                label = .init(name: root.name, subtitle: "受保护进程或当前进程链", badge: .untouchable, category: .fixed)
             } else if let session {
                 let context = session.contextSummary ?? "未知"
                 label = .init(
@@ -77,13 +81,17 @@ public final class ProcessInterpreter: Sendable {
                     canTerminate: actionable && label.category != .agent && (badge == .safeToClean || label.category == .managed || label.category == .orphan),
                     defaultSelectedForCleanup: actionable && badge == .safeToClean,
                     agentSession: session, executablePath: root.executablePath,
-                    commandLinePreview: String(root.commandLine.prefix(240)),
+                    commandLinePreview: root.commandLinePreview,
                     cwd: root.cwd ?? session?.cwd, suggestedPinRule: suggestion, childCount: members.count - 1))
         }
 
         // Claim protected processes first, then whole panes, then browser helpers.
-        for row in rows where protected.contains(row.pid) || ProcessRuleBook.fixed(row) {
+        for row in rows where protected.contains(row.pid) || ProcessRuleBook.fixed(row) || protectedNames.contains(row.name.lowercased()) {
             add([row.pid], fixed: true)
+        }
+        // A pane can launch a desktop app. Keep its renderers out of automatic session termination.
+        for row in rows where !assigned.contains(row.pid) && ProcessRuleBook.renderer(row) {
+            add([row.pid])
         }
         for session in herdr.sessions {
             let roots = [session.shellPid].compactMap { $0 } + session.foregroundPids

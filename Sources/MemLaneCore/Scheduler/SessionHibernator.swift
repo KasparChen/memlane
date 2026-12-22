@@ -17,6 +17,13 @@ public actor SessionHibernator {
     controller = signalController
     binary = HerdrAdapter.resolveBinaryPath(override: herdrBinaryPath)
     records = store.loadHibernated()
+    // Only migrate a successfully decoded legacy file. Never replace unreadable data with [].
+    if !records.isEmpty, let data = try? Data(contentsOf: store.paths.hibernatedFile),
+      let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+      rows.contains(where: { $0["cmdline"] != nil })
+    {
+      try? store.saveHibernated(records)
+    }
   }
 
   public func hibernatedRecords() -> [HibernatedSessionRecord] { records }
@@ -30,16 +37,16 @@ public actor SessionHibernator {
       guard let since = group.agentSession?.observedIdleSince,
         now.timeIntervalSince(since) >= Double(config.idleHibernateMinutes) * 60
       else { continue }
-      if let record = saveAndTerminate(group, now: now) { return "已休眠 \(record.title)" }
+      if let record = saveAndTerminate(group) { return "已休眠 \(record.title)" }
     }
     return nil
   }
 
   public func hibernate(group: InterpretedGroup) async -> HibernatedSessionRecord? {
-    saveAndTerminate(group, now: Date())
+    saveAndTerminate(group)
   }
 
-  private func saveAndTerminate(_ group: InterpretedGroup, now: Date) -> HibernatedSessionRecord? {
+  private func saveAndTerminate(_ group: InterpretedGroup) -> HibernatedSessionRecord? {
     guard !group.protectedGroup, !group.isSuspendedByMemLane, let session = group.agentSession,
       session.canAutoResume, session.isIdleOrDone, let id = session.sessionId,
       !records.contains(where: { $0.sessionId == id })
@@ -59,9 +66,8 @@ public actor SessionHibernator {
     }
     guard !targets.isEmpty else { return nil }
     let record = HibernatedSessionRecord(
-      paneId: session.paneId, workspaceId: session.workspaceId, tabId: session.tabId,
+      paneId: session.paneId,
       agent: session.agent, sessionId: id, title: session.title, cwd: session.cwd,
-      cmdline: group.commandLinePreview, hibernatedAt: now,
       freedBytesEstimate: group.totalFootprintBytes)
     do { try store.saveHibernated(records + [record]) } catch { return nil }
     records.append(record)

@@ -50,7 +50,7 @@ final class MemLaneCoordinator {
         self.pins = store.loadPins()
         self.telemetry = TelemetryEngine()
         self.herdrAdapter = HerdrAdapter()
-        self.interpreter = ProcessInterpreter()
+        self.interpreter = ProcessInterpreter(protectedProcessNames: initialConfig.protectedProcessNames ?? [])
         let journal = RecoveryJournal(store: store)
         self.journal = journal
         self.broker = BrokerServer(paths: paths, store: store)

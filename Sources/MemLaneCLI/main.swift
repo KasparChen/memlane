@@ -273,8 +273,8 @@ struct MemLaneCLI {
 
         let engine = TelemetryEngine()
         let herdr = HerdrAdapter()
-        let interpreter = ProcessInterpreter()
         let store = StateStore()
+        let interpreter = ProcessInterpreter(protectedProcessNames: store.loadConfig().protectedProcessNames ?? [])
 
         let snap = engine.captureSnapshot()
         let herdrRes = await herdr.poll(force: true)

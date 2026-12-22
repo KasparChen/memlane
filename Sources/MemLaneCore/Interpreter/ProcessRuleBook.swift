@@ -46,9 +46,9 @@ struct ProcessRuleBook {
 
     private static let fixedExactNames: Set<String> = [
         "kernel_task", "launchd", "windowserver", "loginwindow", "mds", "mds_stores",
+        "configd", "opendirectoryd", "securityd", "trustd", "tccd", "powerd", "logd",
         "coreaudiod", "bluetoothd", "memlaneapp", "herdr-daemon",
     ]
-    private static let fixedPrefixes = ["example-vpn", "example-edr"]
     private static let zenMainNames: Set<String> = ["zen", "zen browser", "zen-bin"]
     private static let buildTools: Set<String> = [
         "swift", "swiftc", "swift-frontend", "xcodebuild", "pytest", "pnpm", "cargo", "vite",
@@ -57,10 +57,7 @@ struct ProcessRuleBook {
     static func fixed(_ p: RawProcessInfo) -> Bool {
         if p.pid <= 1 { return true }
         let name = p.name.lowercased()
-        // 保护系统常驻、MemLane/herdr 自身及企业安全/VPN 守护进程
         return fixedExactNames.contains(name)
-            || fixedPrefixes.contains(where: { name.hasPrefix($0) })
-            || p.executablePath.localizedCaseInsensitiveContains("/ExampleVPN.app/")
             || (name == "herdr" && (p.argv.count <= 1 || p.argv.contains("server") || p.argv.contains("daemon") || p.argv.contains("--daemon")))
     }
 
@@ -75,24 +72,17 @@ struct ProcessRuleBook {
             || p.argv.contains { $0.hasPrefix("--headless") || $0.localizedCaseInsensitiveContains("playwright") }
     }
 
+    static func renderer(_ p: RawProcessInfo) -> Bool {
+        p.name.localizedCaseInsensitiveContains("renderer")
+            || p.argv.contains { $0.lowercased() == "--type=renderer" }
+    }
+
     static func describe(_ p: RawProcessInfo, graph: ProcessGraph) -> Label {
         let name = p.name.lowercased()
         let path = p.executablePath.lowercased()
         let display = p.name.isEmpty ? "进程 \(p.pid)" : p.name
-        if name.hasPrefix("chatapp") || path.contains("/chatapp.app/") || name.hasPrefix("chatapp")
-            || path.contains("/chatapp.app/")
-        {
-            let args = p.argv.map { $0.lowercased() }
-            let main = args.contains("--scene=main-window")
-            let explorer = args.contains("--scene=doc-tab")
-            let renderer = args.contains("--type=renderer") || (args.count > 1 && name.contains("renderer"))
-            if !main && (explorer || renderer) {
-                return Label(name: "桌面文档页", subtitle: "协作客户端 · 后台云文档页（可安全清理）", badge: .safeToClean)
-            }
-            if main || ["chatapp", "chatapp"].contains(name) {
-                return Label(name: "协作客户端", subtitle: "协作客户端 · 主聊天窗口", badge: .suggestPin, bundle: "ChatApp:main")
-            }
-            return Label(name: display, subtitle: "协作客户端 · 辅助进程", badge: .suggestPin)
+        if renderer(p) {
+            return Label(name: display, subtitle: "桌面应用或浏览器 · 渲染进程", badge: .suggestPin)
         }
         if zenMain(p) {
             return Label(name: "Zen", subtitle: "Zen 浏览器 · 主窗口与网页", badge: .suggestPin, bundle: "Zen")

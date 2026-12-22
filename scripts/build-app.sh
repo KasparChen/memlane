@@ -96,7 +96,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "[3/4] Installing memlane CLI symlink -> $CLI_LINK_DIR/memlane..."
 mkdir -p "$CLI_LINK_DIR"
